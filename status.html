@@ -30,10 +30,20 @@ li{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-bot
 li b{display:block;color:var(--ink);overflow-wrap:anywhere}
 li small{display:block;font-size:14px;line-height:1.5}
 li strong{flex:none;align-self:center;font-size:20px;color:var(--ink)}
+.head{display:flex;justify-content:flex-end;padding-top:16px}
+.text{min-height:44px;padding:0 4px;border:0;background:none;color:var(--green);font:500 15px "Noto Sans KR",sans-serif;text-decoration:underline;text-underline-offset:4px;cursor:pointer}
+.head+h2{margin-top:0}
+li label{display:flex;gap:14px;flex:1;margin:0;font-weight:400;color:inherit;cursor:pointer}
+li input{flex:none;align-self:center;width:24px;height:24px;margin:0;accent-color:var(--green)}
+.act{position:sticky;bottom:0;display:flex;align-items:center;gap:10px;padding:12px 20px max(12px,env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line);color:var(--ink)}
+.act span{flex:1;font-weight:500}
+.act button{min-height:48px;padding:0 18px;border-radius:12px;font:700 16px "Noto Sans KR",sans-serif;cursor:pointer}
+#cancel{border:1.5px solid #a9bfb1;background:none;color:var(--ink)}
+#del{border:0;background:#a3172a;color:#fff}
 .dup{color:#8f5200}
 .login{padding:48px 20px 0}
 label{display:block;margin:22px 0 8px;color:var(--ink);font-weight:500}
-input{width:100%;height:54px;padding:0 16px;border:1.5px solid #a9bfb1;border-radius:12px;background:#fff;color:var(--ink);font:inherit}
+input[type=password]{width:100%;height:54px;padding:0 16px;border:1.5px solid #a9bfb1;border-radius:12px;background:#fff;color:var(--ink);font:inherit}
 .go{width:100%;min-height:56px;margin-top:14px;border:0;border-radius:12px;background:var(--green);color:#fff;font:700 17px "Noto Sans KR",sans-serif;cursor:pointer}
 button:disabled{opacity:.6}
 .err{margin:14px 20px;padding:12px 14px;border-radius:10px;background:#fbe9ea;color:#a3172a;font-size:15px}
@@ -59,9 +69,11 @@ button:disabled{opacity:.6}
 <p class="note" id="note"></p>
 </section>
 <div class="list">
+<div class="head"><button class="text" id="pick" type="button">선택해서 삭제</button></div>
 <h2 id="yesT"></h2><ul id="yes"></ul>
 <h2 id="noT"></h2><ul id="no"></ul>
 </div>
+<div class="act" id="act" hidden><span id="cnt" aria-live="polite"></span><button id="cancel" type="button">취소</button><button id="del" type="button">삭제</button></div>
 </div>
 </main>
 <script>
@@ -77,10 +89,18 @@ const $ = id => document.getElementById(id);
 const el = (tag, text, cls = '') => { const n = document.createElement(tag); n.textContent = text; n.className = cls; return n; };
 const fail = m => { $('err').textContent = m; $('err').hidden = !m; };
 const plain = s => s.replace(/\s/g, '');
-let key = '', busy = false;
+let key = '', busy = false, rows = [], picking = false;
+const picked = new Set();
 try { key = localStorage.getItem(KEY) || ''; } catch {}
 
-const draw = rows => {
+const count = () => {
+  $('cnt').textContent = picked.size ? `${picked.size}팀 선택` : '삭제할 팀을 선택하세요';
+  $('del').disabled = busy || !picked.size;
+};
+const draw = () => {
+  $('pick').hidden = picking || !rows.some(r => r.id);
+  $('act').hidden = !picking;
+  count();
   const yes = rows.filter(r => r.yes).reverse(), no = rows.filter(r => !r.yes).reverse();
   const n = {adult: 0, child: 0, infant: 0};
   for (const r of yes) for (const k in n) n[k] += r[k];
@@ -97,7 +117,12 @@ const draw = rows => {
     const kinds = [['성인', r.adult], ['아이', r.child], ['유아', r.infant]].filter(x => x[1]).map(x => x.join(' '));
     box.append(el('b', r.name), el('small', [...(r.yes ? kinds : []), r.time].join(' · ')));
     if (seen.get(plain(r.name)) > 1) box.append(el('small', '같은 이름의 응답이 더 있습니다', 'dup'));
-    li.append(box);
+    if (picking && r.id) {
+      const lab = document.createElement('label'), c = document.createElement('input');
+      c.type = 'checkbox'; c.checked = picked.has(r.id); c.id = 'c-' + r.id;
+      c.addEventListener('change', () => { c.checked ? picked.add(r.id) : picked.delete(r.id); count(); });
+      lab.append(c, box); li.append(lab);
+    } else li.append(box);
     if (r.yes) li.append(el('strong', `${r.adult + r.child + r.infant}명`));
     return li;
   };
@@ -105,18 +130,22 @@ const draw = rows => {
   $('no').replaceChildren(...(no.length ? no.map(item) : [el('li', '불참 응답이 없습니다.')]));
 };
 
-const load = async () => {
+const load = async (ids = null) => {
   if (busy) return;
   busy = true; fail('');
-  $('open').disabled = $('again').disabled = true;
+  $('open').disabled = $('again').disabled = $('cancel').disabled = $('del').disabled = true;
   if ($('view').hidden) { $('login').hidden = true; $('wait').hidden = false; }
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 30000);
   try {
-    const res = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify({action: 'list', key}), signal: stop.signal});
+    const res = await fetch(ENDPOINT, {method: 'POST', body: JSON.stringify(ids ? {action: 'delete', key, ids} : {action: 'list', key}), signal: stop.signal});
     const d = await res.json();
     if (d.ok) {
       try { localStorage.setItem(KEY, key); } catch {}
-      draw(d.rows);
+      rows = d.rows;
+      if (ids) picking = false;
+      if (!picking) picked.clear();
+      for (const id of picked) if (!rows.some(r => r.id === id)) picked.delete(id);
+      draw();
       $('login').hidden = true; $('view').hidden = false;
     } else {
       if (d.error === 'key') { try { localStorage.removeItem(KEY); } catch {} }
@@ -125,11 +154,12 @@ const load = async () => {
     }
   } catch {
     if ($('view').hidden) $('login').hidden = false;
-    fail('명단을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+    fail(ids ? '삭제됐는지 확인하지 못했습니다. 새로고침해서 명단을 확인해 주세요.' : '명단을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+    if (ids) scrollTo(0, 0);
   } finally {
     clearTimeout(timer);
     $('wait').hidden = true; busy = false;
-    $('open').disabled = $('again').disabled = false;
+    $('open').disabled = $('again').disabled = $('cancel').disabled = false; count();
   }
 };
 $('login').addEventListener('submit', e => {
@@ -138,7 +168,13 @@ $('login').addEventListener('submit', e => {
   if (!key) { fail('비밀번호를 입력해 주세요.'); return; }
   load();
 });
-$('again').addEventListener('click', load);
+$('again').addEventListener('click', () => load());
+$('pick').addEventListener('click', () => { picking = true; draw(); });
+$('cancel').addEventListener('click', () => { picking = false; picked.clear(); draw(); });
+$('del').addEventListener('click', () => {
+  const names = rows.filter(r => picked.has(r.id)).map(r => r.name).join(', ');
+  if (confirm(`${names}\n\n${picked.size}팀을 명단에서 삭제할까요?`)) load([...picked]);
+});
 if (key) load(); else $('login').hidden = false;
 }
 </script>
